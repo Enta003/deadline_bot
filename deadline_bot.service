@@ -1,0 +1,29 @@
+[Unit]
+Description=Deadline Bot (Telegram-бот трекинга дедлайнов 100points)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=deadlinebot
+Group=deadlinebot
+WorkingDirectory=/opt/deadline_bot
+EnvironmentFile=/opt/deadline_bot/.env
+ExecStart=/opt/deadline_bot/.venv/bin/python /opt/deadline_bot/bot.py
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+
+# Логи в journald
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=deadline_bot
+
+# Базовая изоляция (боту нужен только исходящий доступ к Telegram и API)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

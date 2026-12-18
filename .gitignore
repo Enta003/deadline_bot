@@ -1,0 +1,38 @@
+# Environment variables
+.env
+.env*.local
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# Python cache & bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Logs
+*.log
+
+# Temporary debug dumps
+message*.txt
+resp_*.txt
+
+# Databases
+*.db
+*.sqlite
+*.sqlite3
+
+# IDE & Editor configs
+.idea/
+.vscode/
+*.sublime-project
+*.sublime-workspace
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store
