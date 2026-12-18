@@ -26,6 +26,9 @@ resp_*.txt
 *.sqlite
 *.sqlite3
 
+# Geo IP / Site data binaries
+*.dat
+
 # IDE & Editor configs
 .idea/
 .vscode/

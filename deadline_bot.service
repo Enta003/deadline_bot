@@ -1,5 +1,5 @@
 [Unit]
-Description=Deadline Bot (Telegram-бот трекинга дедлайнов 100points)
+Description=Deadline Bot (Telegram-бот трекинга дедлайнов «100балльный репетитор»)
 After=network-online.target
 Wants=network-online.target
 
