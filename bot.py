@@ -79,6 +79,50 @@ def is_course_allowed(course: dict) -> bool:
     return True
 
 
+# Скорость просмотра вебинаров
+WATCH_SPEED = 1.37
+
+
+def format_duration_human(minutes: float) -> str:
+    """Форматирует минуты в человекочитаемый вид (например: «1 ч 25 мин» или «35 мин»)."""
+    total_m = int(round(minutes))
+    if total_m <= 0:
+        return "0 мин"
+    hours = total_m // 60
+    rem_min = total_m % 60
+    if hours > 0 and rem_min > 0:
+        return f"{hours} ч {rem_min} мин"
+    if hours > 0:
+        return f"{hours} ч"
+    return f"{rem_min} мин"
+
+
+def estimate_homework_minutes(hw: dict, lesson_detail: dict = None) -> float:
+    """
+    Оценка примерного времени на ДЗ (в минутах):
+    - Информатика / профильная математика:
+      ~4 мин тест (medium / simple / базовая часть), ~18 мин 2-я часть (hard).
+    - Русский язык:
+      ~2.5 мин тест (medium / simple), ~50 мин сочинение (hard или ключевые слова).
+    """
+    subj = ((hw.get("subject_title") or "") + " " + (hw.get("course_title") or "")).lower()
+    les_title = (hw.get("lesson_title") or "").lower()
+    diff = (hw.get("difficulty") or "").lower()
+
+    is_russian = "русск" in subj
+    is_essay = "сочинен" in les_title
+
+    if is_russian:
+        if is_essay or diff == "hard":
+            return 50.0  # сочинение / сложная письменная часть
+        return 2.5      # тестовая часть
+    else:
+        # Информатика или профмат (или по умолчанию)
+        if diff == "hard" or "часть 2" in les_title or "вторая часть" in les_title:
+            return 18.0  # 2-я часть
+        return 4.0      # тестовая часть
+
+
 def _parse_schedule_dt(date_str: str, tz):
     """Парсит дату из расписания (форматы API 100points) в aware datetime в нужном часовом поясе."""
     if not date_str:
@@ -143,25 +187,71 @@ def _format_deadline_time(deadline_raw: str) -> str:
     return ""
 
 
-def format_today_homeworks_block(today_homeworks: list) -> str:
-    """Формирует отдельный блок «🔥 Нужно сдать сегодня» для всех несданных ДЗ на сегодня."""
+def _get_item_webinar_minutes(item: dict) -> float:
+    """
+    Вычисляет длительность вебинара из расписания (start_at -> end_at).
+    Возвращает минуты или 0.0 если недоступно.
+    """
+    start_str = item.get("start_at")
+    end_str = item.get("end_at")
+    if not start_str or not end_str:
+        return 0.0
+    
+    dt_start = None
+    dt_end = None
+    for fmt in (
+        "%d.%m.%Y %H:%M:%S",
+        "%d.%m.%Y %H:%M",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+    ):
+        try:
+            if not dt_start:
+                dt_start = datetime.strptime(start_str, fmt)
+        except ValueError:
+            pass
+        try:
+            if not dt_end:
+                dt_end = datetime.strptime(end_str, fmt)
+        except ValueError:
+            pass
+
+    if dt_start and dt_end and dt_end > dt_start:
+        delta = (dt_end - dt_start).total_seconds() / 60.0
+        # Ограничиваем разумными пределами (до 8 часов)
+        if 0 < delta <= 480:
+            return delta
+    return 0.0
+
+
+async def format_today_homeworks_block(today_homeworks: list) -> tuple[str, float]:
+    """
+    Формирует отдельный блок «🔥 Нужно сдать сегодня» для всех несданных ДЗ на сегодня.
+    Возвращает (текст_блока, сумма_минут_дз).
+    """
     unsubmitted = [hw for hw in (today_homeworks or []) if _is_homework_unsubmitted(hw)]
     if not unsubmitted:
-        return ""
+        return "", 0.0
 
     text = "🔥 <b>Нужно сдать сегодня:</b>\n\n"
+    total_hw_minutes = 0.0
+
     for hw in unsubmitted:
         subject = hw.get("subject_title") or hw.get("course_title") or "Предмет"
         lesson = hw.get("lesson_title") or "Урок"
         time_str = _format_deadline_time(hw.get("deadline", ""))
+        est_min = estimate_homework_minutes(hw)
+        total_hw_minutes += est_min
 
         deadline_line = f"⏰ Дедлайн: <code>{_esc(time_str)}</code>\n" if time_str else "⏰ Дедлайн: сегодня\n"
+        est_line = f"⏱ Оценка времени: ~{format_duration_human(est_min)}\n"
         text += (
             f"📚 <b>{_esc(subject)}</b>\n"
             f"📝 {_esc(lesson)}\n"
-            f"{deadline_line}\n"
+            f"{deadline_line}"
+            f"{est_line}\n"
         )
-    return text
+    return text, total_hw_minutes
 
 
 @dp.message(Command("start"))
@@ -186,14 +276,18 @@ async def cmd_deadlines(message: types.Message):
         
         samara_tz = pytz.timezone("Europe/Samara")
         now = datetime.now(samara_tz)
+        today_date = now.date()
 
         # Ближайшие занятия/дедлайны из расписания (уже отсортированы по времени)
         parsed_items = get_upcoming_schedule(schedule, now, samara_tz)
 
         # Блок «🔥 Нужно сдать сегодня» — самый верх сообщения
-        today_block = format_today_homeworks_block(today_homeworks)
+        today_block, today_hw_min = await format_today_homeworks_block(today_homeworks)
 
         schedule_block = ""
+        today_web_min_raw = 0.0
+        today_web_count = 0
+
         if parsed_items:
             schedule_block = "📅 <b>Ближайшие занятия и дедлайны:</b>\n\n"
             for dt, item in parsed_items[:10]:
@@ -201,17 +295,40 @@ async def cmd_deadlines(message: types.Message):
                 lesson_title = item.get("title") or item.get("lesson_title") or "Урок"
                 date_formatted = dt.strftime("%d.%m.%Y %H:%M")
 
+                web_min = _get_item_webinar_minutes(item)
+                time_info = ""
+                if web_min > 0:
+                    scaled_min = web_min / WATCH_SPEED
+                    time_info = f"⏱ Длительность: ~{format_duration_human(scaled_min)} (на 1.37x, ориг. {format_duration_human(web_min)})\n"
+                    # Если занятие сегодня, суммируем
+                    if dt.date() == today_date:
+                        today_web_min_raw += web_min
+                        today_web_count += 1
+
                 schedule_block += (
                     f"📚 <b>{_esc(subject_title)}</b>\n"
                     f"📝 {_esc(lesson_title)}\n"
-                    f"⏳ Срок / Начало: <code>{date_formatted}</code>\n\n"
+                    f"⏳ Срок / Начало: <code>{date_formatted}</code>\n"
+                    f"{time_info}\n"
                 )
 
         if not today_block and not schedule_block:
             await message.answer("🎉 Ура! Ближайших дедлайнов и занятий в расписании нет.")
             return
 
-        text = today_block + schedule_block
+        total_web_today_scaled = (today_web_min_raw / WATCH_SPEED) if today_web_min_raw > 0 else 0.0
+        total_today_min = today_hw_min + total_web_today_scaled
+
+        summary_block = ""
+        if total_today_min > 0 or today_web_count > 0:
+            summary_block = "📊 <b>Итоги по нагрузке на сегодня:</b>\n"
+            if today_web_count > 0:
+                summary_block += f"• Вебинары за сегодня ({today_web_count} шт.): ~{format_duration_human(total_web_today_scaled)} (на 1.37x)\n"
+            if today_hw_min > 0:
+                summary_block += f"• ДЗ на сегодня: ~{format_duration_human(today_hw_min)}\n"
+            summary_block += f"• <b>Всего учебного времени: ~{format_duration_human(total_today_min)}</b>\n\n"
+
+        text = today_block + schedule_block + summary_block
         await message.answer(text.strip(), parse_mode="HTML")
     except TokenExpiredError:
         await handle_token_expiration(message.chat.id)
@@ -289,24 +406,49 @@ async def send_morning_digest():
         
         samara_tz = pytz.timezone("Europe/Samara")
         now = datetime.now(samara_tz)
+        today_date = now.date()
 
         # 1. Самый верх — горящие дедлайны на сегодня
-        today_block = format_today_homeworks_block(today_homeworks)
+        today_block, today_hw_min = await format_today_homeworks_block(today_homeworks)
         if today_block:
             text += today_block
 
         # 2. Ниже — ближайшие занятия/дедлайны из расписания
         parsed_items = get_upcoming_schedule(schedule, now, samara_tz)
+        today_web_min_raw = 0.0
+        today_web_count = 0
+
         if parsed_items:
             text += "📅 <b>Ближайшие занятия и дедлайны:</b>\n"
             for dt, item in parsed_items[:5]:
                 sub = item.get("subject", {}).get("title") or item.get("subject_title") or "Предмет"
                 les = item.get("title") or item.get("lesson_title") or "Урок"
                 time_val = dt.strftime("%d.%m.%Y %H:%M")
-                text += f"• <b>{_esc(sub)}</b>: {_esc(les)} (до {time_val})\n"
+
+                web_min = _get_item_webinar_minutes(item)
+                extra_dur = ""
+                if web_min > 0:
+                    scaled = web_min / WATCH_SPEED
+                    extra_dur = f" (~{format_duration_human(scaled)} на 1.37x)"
+                    if dt.date() == today_date:
+                        today_web_min_raw += web_min
+                        today_web_count += 1
+
+                text += f"• <b>{_esc(sub)}</b>: {_esc(les)} (до {time_val}){extra_dur}\n"
             text += "\n"
+
+        # 3. Итоги по нагрузке за день
+        total_web_today_scaled = (today_web_min_raw / WATCH_SPEED) if today_web_min_raw > 0 else 0.0
+        total_today_min = today_hw_min + total_web_today_scaled
+        if total_today_min > 0 or today_web_count > 0:
+            text += "📊 <b>Нагрузка на сегодня:</b>\n"
+            if today_web_count > 0:
+                text += f"• Вебинары за сегодня ({today_web_count} шт.): ~{format_duration_human(total_web_today_scaled)} (на 1.37x)\n"
+            if today_hw_min > 0:
+                text += f"• ДЗ на сегодня: ~{format_duration_human(today_hw_min)}\n"
+            text += f"• <b>Всего учебного времени: ~{format_duration_human(total_today_min)}</b>\n\n"
         
-        # 3. Курсы и жизни
+        # 4. Курсы и жизни
         if courses:
             text += "❤️ <b>Курсы и жизни:</b>\n"
             for course in courses:

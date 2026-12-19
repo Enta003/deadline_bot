@@ -70,6 +70,22 @@ class APIClient:
             return data.get("data", [])
         return []
 
+    async def get_lesson_detail(self, lesson_id: int) -> Optional[Dict[str, Any]]:
+        """Запрос подробной информации по уроку (/student/lessons/{lesson_id})"""
+        try:
+            return await self._request("GET", f"student/lessons/{lesson_id}")
+        except Exception as e:
+            logger.debug("Не удалось получить детали урока %s: %s", lesson_id, e)
+            return None
+
+    async def get_homework_detail(self, homework_id: int) -> Optional[Dict[str, Any]]:
+        """Запрос подробной информации по ДЗ (/student/homeworks/{homework_id})"""
+        try:
+            return await self._request("GET", f"student/homeworks/{homework_id}")
+        except Exception as e:
+            logger.debug("Не удалось получить детали ДЗ %s: %s", homework_id, e)
+            return None
+
     async def get_my_courses(self, allowed_types: Optional[tuple] = None) -> List[Dict[str, Any]]:
         """
         Запрос списка всех курсов с пагинацией (page=1..last_page), фильтрация и получение жизней (lives).
