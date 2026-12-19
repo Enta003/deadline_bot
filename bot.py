@@ -97,38 +97,34 @@ def format_duration_human(minutes: float) -> str:
     return f"{rem_min} мин"
 
 
-def estimate_homework_minutes(hw: dict, lesson_detail: dict = None) -> float:
+def estimate_homework_minutes(hw: dict, lesson_detail: dict = None) -> tuple[float, str]:
     # Проверка на пробник
     hw_title = (hw.get("lesson_title") or "").lower()
     subject_title = (hw.get("subject_title") or "").lower()
     if any(keyword in hw_title or keyword in subject_title for keyword in ["пробник", "тренировочный вариант", "вариант егэ"]):
-        return 210.0
+        return 210.0, "пробник"
 
     # Если есть детальные данные, проверяем количество заданий
     task_count = 0
     if lesson_detail:
-        # Пытаемся найти массив вопросов/заданий
         tasks = lesson_detail.get("tasks") or lesson_detail.get("questions") or []
         task_count = len(tasks)
 
-    # Логика оценки
     is_russian = "русск" in (hw.get("subject_title") or "").lower()
     is_essay = "сочинен" in (hw.get("lesson_title") or "").lower()
     diff = (hw.get("difficulty") or "").lower()
+    is_hard_part = diff == "hard" or "часть 2" in (hw.get("lesson_title") or "").lower() or "вторая часть" in (hw.get("lesson_title") or "").lower()
 
-    if is_russian:
-        if is_essay or diff == "hard":
-            return 50.0
-        # Если тест — ставим минимум 25, если заданий мало
-        return 25.0 if task_count <= 5 else 2.5 * task_count
-    else:
-        # Информатика или профмат
-        if diff == "hard" or "часть 2" in (hw.get("lesson_title") or "").lower():
-            # Если сложная часть, считаем 18 мин на номер
-            return max(18.0, 18.0 * task_count)
-        
-        # Если тест — ставим минимум 25, если заданий мало
-        return 25.0 if task_count <= 5 else 4.0 * task_count
+    if task_count > 2:
+        if is_russian:
+            return 2.5 * task_count, f"{task_count} задач"
+        return 4.0 * task_count, f"{task_count} задач"
+
+    # Логика для малого количества задач (блоки)
+    if is_hard_part:
+        return 45.0, "блок 2-й части"
+    return 35.0, "блок задач"
+
 
 
 def _parse_schedule_dt(date_str: str, tz):
@@ -251,11 +247,11 @@ async def format_today_homeworks_block(today_homeworks: list) -> tuple[str, floa
         subject = hw.get("subject_title") or hw.get("course_title") or "Предмет"
         lesson = hw.get("lesson_title") or "Урок"
         time_str = _format_deadline_time(hw.get("deadline", ""))
-        est_min = estimate_homework_minutes(hw, hw_detail)
+        est_min, reason = estimate_homework_minutes(hw, hw_detail)
         total_hw_minutes += est_min
 
         deadline_line = f"⏰ Дедлайн: <code>{_esc(time_str)}</code>\n" if time_str else "⏰ Дедлайн: сегодня\n"
-        est_line = f"⏱ Оценка времени: ~{format_duration_human(est_min)}\n"
+        est_line = f"⏱ Оценка времени: ~{format_duration_human(est_min)} ({reason})\n"
         text += (
             f"📚 <b>{_esc(subject)}</b>\n"
             f"📝 {_esc(lesson)}\n"
@@ -309,11 +305,11 @@ async def cmd_deadlines(message: types.Message):
                 web_min = _get_item_webinar_minutes(item)
                 time_info = ""
                 if web_min > 0:
-                    scaled_min = web_min / WATCH_SPEED
-                    time_info = f"⏱ Длительность: ~{format_duration_human(scaled_min)} (на 1.37x, ориг. {format_duration_human(web_min)})\n"
+                    scaled_min = (web_min / WATCH_SPEED) * 1.15
+                    time_info = f"⏱ Длительность: ~{format_duration_human(scaled_min)} (на 1.37x с паузами, ориг. {format_duration_human(web_min)})\n"
                     # Если занятие сегодня, суммируем
                     if dt.date() == today_date:
-                        today_web_min_raw += web_min
+                        today_web_min_raw += (web_min / WATCH_SPEED) * 1.15
                         today_web_count += 1
 
                 schedule_block += (
@@ -439,22 +435,21 @@ async def send_morning_digest():
                 web_min = _get_item_webinar_minutes(item)
                 extra_dur = ""
                 if web_min > 0:
-                    scaled = web_min / WATCH_SPEED
-                    extra_dur = f" (~{format_duration_human(scaled)} на 1.37x)"
+                    scaled = (web_min / WATCH_SPEED) * 1.15
+                    extra_dur = f" (~{format_duration_human(scaled)} на 1.37x с паузами)"
                     if dt.date() == today_date:
-                        today_web_min_raw += web_min
+                        today_web_min_raw += scaled
                         today_web_count += 1
 
                 text += f"• <b>{_esc(sub)}</b>: {_esc(les)} (до {time_val}){extra_dur}\n"
             text += "\n"
 
         # 3. Итоги по нагрузке за день
-        total_web_today_scaled = (today_web_min_raw / WATCH_SPEED) if today_web_min_raw > 0 else 0.0
-        total_today_min = today_hw_min + total_web_today_scaled
+        total_today_min = today_hw_min + today_web_min_raw
         if total_today_min > 0 or today_web_count > 0:
             text += "📊 <b>Нагрузка на сегодня:</b>\n"
             if today_web_count > 0:
-                text += f"• Вебинары за сегодня ({today_web_count} шт.): ~{format_duration_human(total_web_today_scaled)} (на 1.37x)\n"
+                text += f"• Вебинары за сегодня ({today_web_count} шт.): ~{format_duration_human(today_web_min_raw)} (на 1.37x с паузами)\n"
             if today_hw_min > 0:
                 text += f"• ДЗ на сегодня: ~{format_duration_human(today_hw_min)}\n"
             text += f"• <b>Всего учебного времени: ~{format_duration_human(total_today_min)}</b>\n\n"
