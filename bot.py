@@ -98,29 +98,37 @@ def format_duration_human(minutes: float) -> str:
 
 
 def estimate_homework_minutes(hw: dict, lesson_detail: dict = None) -> float:
-    """
-    Оценка примерного времени на ДЗ (в минутах):
-    - Информатика / профильная математика:
-      ~4 мин тест (medium / simple / базовая часть), ~18 мин 2-я часть (hard).
-    - Русский язык:
-      ~2.5 мин тест (medium / simple), ~50 мин сочинение (hard или ключевые слова).
-    """
-    subj = ((hw.get("subject_title") or "") + " " + (hw.get("course_title") or "")).lower()
-    les_title = (hw.get("lesson_title") or "").lower()
-    diff = (hw.get("difficulty") or "").lower()
+    # Проверка на пробник
+    hw_title = (hw.get("lesson_title") or "").lower()
+    subject_title = (hw.get("subject_title") or "").lower()
+    if any(keyword in hw_title or keyword in subject_title for keyword in ["пробник", "тренировочный вариант", "вариант егэ"]):
+        return 210.0
 
-    is_russian = "русск" in subj
-    is_essay = "сочинен" in les_title
+    # Если есть детальные данные, проверяем количество заданий
+    task_count = 0
+    if lesson_detail:
+        # Пытаемся найти массив вопросов/заданий
+        tasks = lesson_detail.get("tasks") or lesson_detail.get("questions") or []
+        task_count = len(tasks)
+
+    # Логика оценки
+    is_russian = "русск" in (hw.get("subject_title") or "").lower()
+    is_essay = "сочинен" in (hw.get("lesson_title") or "").lower()
+    diff = (hw.get("difficulty") or "").lower()
 
     if is_russian:
         if is_essay or diff == "hard":
-            return 50.0  # сочинение / сложная письменная часть
-        return 2.5      # тестовая часть
+            return 50.0
+        # Если тест — ставим минимум 25, если заданий мало
+        return 25.0 if task_count <= 5 else 2.5 * task_count
     else:
-        # Информатика или профмат (или по умолчанию)
-        if diff == "hard" or "часть 2" in les_title or "вторая часть" in les_title:
-            return 18.0  # 2-я часть
-        return 4.0      # тестовая часть
+        # Информатика или профмат
+        if diff == "hard" or "часть 2" in (hw.get("lesson_title") or "").lower():
+            # Если сложная часть, считаем 18 мин на номер
+            return max(18.0, 18.0 * task_count)
+        
+        # Если тест — ставим минимум 25, если заданий мало
+        return 25.0 if task_count <= 5 else 4.0 * task_count
 
 
 def _parse_schedule_dt(date_str: str, tz):
@@ -237,10 +245,13 @@ async def format_today_homeworks_block(today_homeworks: list) -> tuple[str, floa
     total_hw_minutes = 0.0
 
     for hw in unsubmitted:
+        # Запрашиваем детали для каждого ДЗ, чтобы получить точное количество задач
+        hw_detail = await api_client.get_homework_detail(hw.get("id"))
+        
         subject = hw.get("subject_title") or hw.get("course_title") or "Предмет"
         lesson = hw.get("lesson_title") or "Урок"
         time_str = _format_deadline_time(hw.get("deadline", ""))
-        est_min = estimate_homework_minutes(hw)
+        est_min = estimate_homework_minutes(hw, hw_detail)
         total_hw_minutes += est_min
 
         deadline_line = f"⏰ Дедлайн: <code>{_esc(time_str)}</code>\n" if time_str else "⏰ Дедлайн: сегодня\n"
